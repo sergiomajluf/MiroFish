@@ -20,7 +20,7 @@ from openai import OpenAI
 
 from ..config import Config
 from ..utils.logger import get_logger
-from ..utils.locale import get_language_instruction, t
+from ..utils.locale import get_language_instruction, get_region, t
 from ..utils.openai_chat_compat import create_chat_completion, extract_chat_completion_text
 from .zep_entity_reader import EntityNode, ZepEntityReader
 
@@ -47,6 +47,20 @@ CHINA_TIMEZONE_CONFIG = {
         "night": 0.5       # 深夜下降
     }
 }
+
+
+SCHEDULE_KEYS = ("peak_hours", "off_peak_hours", "morning_hours", "work_hours")
+
+
+def get_default_schedule() -> Dict[str, List[int]]:
+    """当前地区的默认作息；未配置地区时使用中国作息"""
+    schedule = get_region().get("schedule") or {
+        "peak_hours": CHINA_TIMEZONE_CONFIG["peak_hours"],
+        "off_peak_hours": CHINA_TIMEZONE_CONFIG["dead_hours"],
+        "morning_hours": CHINA_TIMEZONE_CONFIG["morning_hours"],
+        "work_hours": CHINA_TIMEZONE_CONFIG["work_hours"],
+    }
+    return {key: list(schedule[key]) for key in SCHEDULE_KEYS}
 
 
 @dataclass
@@ -534,6 +548,35 @@ class SimulationConfigGenerator:
         
         return None
     
+    @staticmethod
+    def _schedule_guidance() -> str:
+        """时间配置提示词中的作息参考"""
+        region = get_region()
+        if region:
+            schedule = get_default_schedule()
+            return (
+                f"- 默认地区为{region['country']}（时区 {region['timezone']}），所有时段均为当地时间；"
+                "仅当模拟场景明确涉及其他地区时才调整\n"
+                f"- 几乎无人活动的时段: {schedule['off_peak_hours']}（活跃度系数0.05）\n"
+                f"- 早间逐渐活跃的时段: {schedule['morning_hours']}（活跃度系数0.4）\n"
+                f"- 中等活跃的工作时段: {schedule['work_hours']}（活跃度系数0.7）\n"
+                f"- 高峰时段: {schedule['peak_hours']}（活跃度系数1.5）"
+            )
+        return (
+            "- 请根据模拟场景推断目标用户群体所在时区和作息习惯，以下为东八区(UTC+8)的参考示例\n"
+            "- 凌晨0-5点几乎无人活动（活跃度系数0.05）\n"
+            "- 早上6-8点逐渐活跃（活跃度系数0.4）\n"
+            "- 工作时间9-18点中等活跃（活跃度系数0.7）\n"
+            "- 晚间19-22点是高峰期（活跃度系数1.5）\n"
+            "- 23点后活跃度下降（活跃度系数0.5）"
+        )
+
+    @staticmethod
+    def _schedule_label() -> str:
+        """提示词中对参考时区的简称"""
+        region = get_region()
+        return f"{region['country']}，{region['timezone']}" if region else "东八区"
+
     def _generate_time_config(self, context: str, num_entities: int) -> Dict[str, Any]:
         """生成时间配置"""
         # 使用配置的上下文截断长度
@@ -542,6 +585,8 @@ class SimulationConfigGenerator:
         # 计算最大允许值（80%的agent数）
         max_agents_allowed = max(1, int(num_entities * 0.9))
         
+        schedule = get_default_schedule()
+
         prompt = f"""基于以下模拟需求，生成时间模拟配置。
 
 {context_truncated}
@@ -550,12 +595,7 @@ class SimulationConfigGenerator:
 请生成时间配置JSON。
 
 ### 基本原则（仅供参考，需根据具体事件和参与群体灵活调整）：
-- 请根据模拟场景推断目标用户群体所在时区和作息习惯，以下为东八区(UTC+8)的参考示例
-- 凌晨0-5点几乎无人活动（活跃度系数0.05）
-- 早上6-8点逐渐活跃（活跃度系数0.4）
-- 工作时间9-18点中等活跃（活跃度系数0.7）
-- 晚间19-22点是高峰期（活跃度系数1.5）
-- 23点后活跃度下降（活跃度系数0.5）
+{self._schedule_guidance()}
 - 一般规律：凌晨低活跃、早间渐增、工作时段中等、晚间高峰
 - **重要**：以下示例值仅供参考，你需要根据事件性质、参与群体特点来调整具体时段
   - 例如：学生群体高峰可能是21-23点；媒体全天活跃；官方机构只在工作时间
@@ -569,10 +609,10 @@ class SimulationConfigGenerator:
     "minutes_per_round": 60,
     "agents_per_hour_min": 5,
     "agents_per_hour_max": 50,
-    "peak_hours": [19, 20, 21, 22],
-    "off_peak_hours": [0, 1, 2, 3, 4, 5],
-    "morning_hours": [6, 7, 8],
-    "work_hours": [9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+    "peak_hours": {schedule["peak_hours"]},
+    "off_peak_hours": {schedule["off_peak_hours"]},
+    "morning_hours": {schedule["morning_hours"]},
+    "work_hours": {schedule["work_hours"]},
     "reasoning": "针对该事件的时间配置说明"
 }}
 
@@ -597,17 +637,14 @@ class SimulationConfigGenerator:
             return self._get_default_time_config(num_entities)
     
     def _get_default_time_config(self, num_entities: int) -> Dict[str, Any]:
-        """获取默认时间配置（中国人作息）"""
+        """获取默认时间配置（当前地区作息）"""
         return {
             "total_simulation_hours": 72,
             "minutes_per_round": 60,  # 每轮1小时，加快时间流速
             "agents_per_hour_min": max(1, num_entities // 15),
             "agents_per_hour_max": max(5, num_entities // 5),
-            "peak_hours": [19, 20, 21, 22],
-            "off_peak_hours": [0, 1, 2, 3, 4, 5],
-            "morning_hours": [6, 7, 8],
-            "work_hours": [9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
-            "reasoning": "使用默认中国人作息配置（每轮1小时）"
+            **get_default_schedule(),
+            "reasoning": f"使用默认作息配置（{self._schedule_label()}，每轮1小时）"
         }
     
     def _parse_time_config(self, result: Dict[str, Any], num_entities: int) -> TimeSimulationConfig:
@@ -630,17 +667,18 @@ class SimulationConfigGenerator:
             agents_per_hour_min = max(1, agents_per_hour_max // 2)
             logger.warning(f"agents_per_hour_min >= max，已修正为 {agents_per_hour_min}")
         
+        schedule = get_default_schedule()
         return TimeSimulationConfig(
             total_simulation_hours=result.get("total_simulation_hours", 72),
             minutes_per_round=result.get("minutes_per_round", 60),  # 默认每轮1小时
             agents_per_hour_min=agents_per_hour_min,
             agents_per_hour_max=agents_per_hour_max,
-            peak_hours=result.get("peak_hours", [19, 20, 21, 22]),
-            off_peak_hours=result.get("off_peak_hours", [0, 1, 2, 3, 4, 5]),
+            peak_hours=result.get("peak_hours", schedule["peak_hours"]),
+            off_peak_hours=result.get("off_peak_hours", schedule["off_peak_hours"]),
             off_peak_activity_multiplier=0.05,  # 凌晨几乎无人
-            morning_hours=result.get("morning_hours", [6, 7, 8]),
+            morning_hours=result.get("morning_hours", schedule["morning_hours"]),
             morning_activity_multiplier=0.4,
-            work_hours=result.get("work_hours", list(range(9, 19))),
+            work_hours=result.get("work_hours", schedule["work_hours"]),
             work_activity_multiplier=0.7,
             peak_activity_multiplier=1.5
         )
@@ -843,7 +881,7 @@ class SimulationConfigGenerator:
 
 ## 任务
 为每个实体生成活动配置，注意：
-- **时间符合目标用户群体作息**：以下为参考（东八区），请根据模拟场景调整
+- **时间符合目标用户群体作息**：以下为参考（{self._schedule_label()}），请根据模拟场景调整
 - **官方机构**（University/GovernmentAgency）：活跃度低(0.1-0.3)，工作时间(9-17)活动，响应慢(60-240分钟)，影响力高(2.5-3.0)
 - **媒体**（MediaOutlet）：活跃度中(0.4-0.6)，全天活动(8-23)，响应快(5-30分钟)，影响力高(2.0-2.5)
 - **个人**（Student/Person/Alumni）：活跃度高(0.6-0.9)，主要晚间活动(18-23)，响应快(1-15分钟)，影响力低(0.8-1.2)
@@ -857,7 +895,7 @@ class SimulationConfigGenerator:
             "activity_level": <0.0-1.0>,
             "posts_per_hour": <发帖频率>,
             "comments_per_hour": <评论频率>,
-            "active_hours": [<活跃小时列表，考虑中国人作息>],
+            "active_hours": [<活跃小时列表，考虑当地作息>],
             "response_delay_min": <最小响应延迟分钟>,
             "response_delay_max": <最大响应延迟分钟>,
             "sentiment_bias": <-1.0到1.0>,

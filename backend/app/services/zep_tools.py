@@ -17,7 +17,7 @@ from zep_cloud import NotFoundError
 from ..config import Config
 from ..utils.logger import get_logger
 from ..utils.llm_client import LLMClient
-from ..utils.locale import get_locale, t
+from ..utils.locale import get_language_instruction, get_locale, t
 from ..utils.zep_paging import fetch_all_nodes, fetch_all_edges
 from ..utils.zep import (
     call_zep_read_with_retry,
@@ -1087,6 +1087,15 @@ class ZepToolsService:
         logger.info(t("console.insightForgeComplete", facts=result.total_facts, entities=result.total_entities, relationships=result.total_relationships))
         return result
     
+    @staticmethod
+    def _split_sentences(text: str) -> List[str]:
+        """
+        按句末标点切分。中文标点直接切分并去除；西文标点仅在后接空白时切分并保留，
+        避免切断 "$20.000" 或 "0.1" 这类数字。
+        """
+        import re
+        return re.split(r'[。！？]|(?<=[.!?])\s+', text)
+
     def _generate_sub_queries(
         self,
         query: str,
@@ -1106,6 +1115,7 @@ class ZepToolsService:
 2. 子问题应该覆盖原问题的不同维度（如：谁、什么、为什么、怎么样、何时、何地）
 3. 子问题应该与模拟场景相关
 4. 返回JSON格式：{"sub_queries": ["子问题1", "子问题2", ...]}"""
+        system_prompt = f"{system_prompt}\n\n{get_language_instruction()}"
 
         user_prompt = f"""模拟需求背景：
 {simulation_requirement}
@@ -1356,7 +1366,8 @@ class ZepToolsService:
             "3. 不要使用Markdown标题（如#、##、###）\n"
             "4. 按问题编号逐一回答，每个回答以「问题X：」开头（X为问题编号）\n"
             "5. 每个问题的回答之间用空行分隔\n"
-            "6. 回答要有实质内容，每个问题至少回答2-3句话\n\n"
+            "6. 回答要有实质内容，每个问题至少回答2-3句话\n"
+            f"7. {get_language_instruction()}「问题X：」编号标记保持原样\n\n"
         )
         optimized_prompt = f"{INTERVIEW_PROMPT_PREFIX}{combined_prompt}"
         
@@ -1429,7 +1440,7 @@ class ZepToolsService:
                 clean_text = re.sub(r'【[^】]+】', '', clean_text)
 
                 # 策略1（主）: 提取完整的有实质内容的句子
-                sentences = re.split(r'[。！？]', clean_text)
+                sentences = self._split_sentences(clean_text)
                 meaningful = [
                     s.strip() for s in sentences
                     if 20 <= len(s.strip()) <= 150
@@ -1437,7 +1448,9 @@ class ZepToolsService:
                     and not s.strip().startswith(('{', '问题'))
                 ]
                 meaningful.sort(key=len, reverse=True)
-                key_quotes = [s + "。" for s in meaningful[:3]]
+                key_quotes = [
+                    s if s.endswith((".", "!", "?")) else s + "。" for s in meaningful[:3]
+                ]
 
                 # 策略2（补充）: 正确配对的中文引号「」内长文本
                 if not key_quotes:
@@ -1588,6 +1601,7 @@ class ZepToolsService:
     "selected_indices": [选中Agent的索引列表],
     "reasoning": "选择理由说明"
 }"""
+        system_prompt = f"{system_prompt}\n\n{get_language_instruction()}"
 
         user_prompt = f"""采访需求：
 {interview_requirement}
@@ -1650,6 +1664,7 @@ class ZepToolsService:
 6. 直接提问，不要包含背景说明或前缀
 
 返回JSON格式：{"questions": ["问题1", "问题2", ...]}"""
+        system_prompt = f"{system_prompt}\n\n{get_language_instruction()}"
 
         user_prompt = f"""采访需求：{interview_requirement}
 
@@ -1708,7 +1723,9 @@ class ZepToolsService:
 - 不要使用Markdown标题（如#、##、###）
 - 不要使用分割线（如---、***）
 - {quote_instruction}
-- 可以使用**加粗**标记关键词，但不要使用其他Markdown语法"""
+- 可以使用**加粗**标记关键词，但不要使用其他Markdown语法
+
+{get_language_instruction()}"""
 
         user_prompt = f"""采访主题：{interview_requirement}
 

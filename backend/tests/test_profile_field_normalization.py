@@ -7,6 +7,7 @@ from app.services.oasis_profile_generator import (
     _coerce_to_str,
     _coerce_to_str_list,
 )
+from app.utils import locale as locale_module
 
 
 def test_text_coercion_handles_none_nested_objects_and_lists():
@@ -47,7 +48,9 @@ def test_profile_construction_is_the_single_normalization_boundary():
     assert "None" not in json.dumps(profile.to_dict(), ensure_ascii=False)
 
 
-def test_normalized_profile_serializes_to_twitter_and_reddit(tmp_path):
+def test_normalized_profile_serializes_to_twitter_and_reddit(tmp_path, monkeypatch):
+    # Regions add a language instruction to the persona; zh has no region.
+    monkeypatch.setattr(locale_module._thread_local, "locale", "zh", raising=False)
     profile = OasisAgentProfile(
         user_id=1,
         user_name="agent",

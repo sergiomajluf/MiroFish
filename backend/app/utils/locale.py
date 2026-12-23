@@ -5,6 +5,9 @@ from flask import request, has_request_context
 
 _thread_local = threading.local()
 
+# 未指定语言时使用的默认语言
+DEFAULT_LOCALE = 'es'
+
 _locales_dir = os.path.join(os.path.dirname(__file__), '..', '..', '..', 'locales')
 
 # Load language registry
@@ -27,9 +30,9 @@ def set_locale(locale: str):
 
 def get_locale() -> str:
     if has_request_context():
-        raw = request.headers.get('Accept-Language', 'zh')
-        return raw if raw in _translations else 'zh'
-    return getattr(_thread_local, 'locale', 'zh')
+        raw = request.headers.get('Accept-Language', DEFAULT_LOCALE)
+        return raw if raw in _translations else DEFAULT_LOCALE
+    return getattr(_thread_local, 'locale', DEFAULT_LOCALE)
 
 
 def t(key: str, **kwargs) -> str:
@@ -67,3 +70,8 @@ def get_language_instruction() -> str:
     locale = get_locale()
     lang_config = _languages.get(locale, _languages.get('zh', {}))
     return lang_config.get('llmInstruction', '请使用中文回答。')
+
+
+def get_region() -> dict:
+    """返回当前语言对应的地区设置（国家、作息、Agent语言指令）；未配置时返回空字典。"""
+    return _languages.get(get_locale(), {}).get('region', {})

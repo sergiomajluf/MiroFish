@@ -18,7 +18,7 @@ from datetime import datetime
 from openai import OpenAI
 from ..config import Config
 from ..utils.logger import get_logger
-from ..utils.locale import get_language_instruction, get_locale, set_locale, t
+from ..utils.locale import get_language_instruction, get_locale, get_region, set_locale, t
 from ..utils.openai_chat_compat import create_chat_completion, extract_chat_completion_text
 from ..utils.zep import (
     call_zep_read_with_retry,
@@ -335,6 +335,28 @@ class OasisProfileGenerator:
             source_entity_type=entity_type,
         )
     
+    @staticmethod
+    def _default_country(fallback: str = "中国") -> str:
+        """实体未说明国家时使用的国家：优先取当前语言的地区设置"""
+        return get_region().get("country", fallback)
+
+    @staticmethod
+    def _country_prompt() -> str:
+        """人设提示词中 country 字段的说明"""
+        country = get_region().get("country")
+        if country:
+            return f'国家（实体信息未说明其他国家时，填写"{country}"）'
+        return '国家（使用中文，如"中国"）'
+
+    @staticmethod
+    def _with_agent_instruction(text: str) -> str:
+        """
+        把地区语言指令附加到人设。OASIS 的系统提示词是英文，且不接受语言参数，
+        人设是唯一能约束 Agent 发言语言的位置。
+        """
+        instruction = get_region().get("agentInstruction")
+        return f"{text} {instruction}" if instruction else text
+
     def _generate_username(self, name: str) -> str:
         """生成用户名"""
         # 移除特殊字符，转换为小写
@@ -755,7 +777,7 @@ class OasisProfileGenerator:
 3. age: 年龄数字（必须是整数）
 4. gender: 性别，必须是英文: "male" 或 "female"
 5. mbti: MBTI类型（如INTJ、ENFP等）
-6. country: 国家（使用中文，如"中国"）
+6. country: {self._country_prompt()}
 7. profession: 职业
 8. interested_topics: 感兴趣话题数组
 
@@ -804,7 +826,7 @@ class OasisProfileGenerator:
 3. age: 固定填30（机构账号的虚拟年龄）
 4. gender: 固定填"other"（机构账号使用other表示非个人）
 5. mbti: MBTI类型，用于描述账号风格，如ISTJ代表严谨保守
-6. country: 国家（使用中文，如"中国"）
+6. country: {self._country_prompt()}
 7. profession: 机构职能描述
 8. interested_topics: 关注领域数组
 
@@ -834,7 +856,7 @@ class OasisProfileGenerator:
                 "age": random.randint(18, 30),
                 "gender": random.choice(["male", "female"]),
                 "mbti": random.choice(self.MBTI_TYPES),
-                "country": random.choice(self.COUNTRIES),
+                "country": self._default_country(random.choice(self.COUNTRIES)),
                 "profession": "Student",
                 "interested_topics": ["Education", "Social Issues", "Technology"],
             }
@@ -846,7 +868,7 @@ class OasisProfileGenerator:
                 "age": random.randint(35, 60),
                 "gender": random.choice(["male", "female"]),
                 "mbti": random.choice(["ENTJ", "INTJ", "ENTP", "INTP"]),
-                "country": random.choice(self.COUNTRIES),
+                "country": self._default_country(random.choice(self.COUNTRIES)),
                 "profession": entity_attributes.get("occupation", "Expert"),
                 "interested_topics": ["Politics", "Economics", "Culture & Society"],
             }
@@ -858,7 +880,7 @@ class OasisProfileGenerator:
                 "age": 30,  # 机构虚拟年龄
                 "gender": "other",  # 机构使用other
                 "mbti": "ISTJ",  # 机构风格：严谨保守
-                "country": "中国",
+                "country": self._default_country(),
                 "profession": "Media",
                 "interested_topics": ["General News", "Current Events", "Public Affairs"],
             }
@@ -870,7 +892,7 @@ class OasisProfileGenerator:
                 "age": 30,  # 机构虚拟年龄
                 "gender": "other",  # 机构使用other
                 "mbti": "ISTJ",  # 机构风格：严谨保守
-                "country": "中国",
+                "country": self._default_country(),
                 "profession": entity_type,
                 "interested_topics": ["Public Policy", "Community", "Official Announcements"],
             }
@@ -883,7 +905,7 @@ class OasisProfileGenerator:
                 "age": random.randint(25, 50),
                 "gender": random.choice(["male", "female"]),
                 "mbti": random.choice(self.MBTI_TYPES),
-                "country": random.choice(self.COUNTRIES),
+                "country": self._default_country(random.choice(self.COUNTRIES)),
                 "profession": entity_type,
                 "interested_topics": ["General", "Social Issues"],
             }
@@ -1145,6 +1167,7 @@ class OasisProfileGenerator:
                 user_char = profile.bio
                 if profile.persona and profile.persona != profile.bio:
                     user_char = f"{profile.bio} {profile.persona}"
+                user_char = self._with_agent_instruction(user_char)
                 # 处理换行符（CSV中用空格替代）
                 user_char = user_char.replace('\n', ' ').replace('\r', ' ')
                 
@@ -1213,14 +1236,14 @@ class OasisProfileGenerator:
                 "username": profile.user_name,
                 "name": profile.name,
                 "bio": profile.bio[:150],
-                "persona": profile.persona,
+                "persona": self._with_agent_instruction(profile.persona),
                 "karma": profile.karma if profile.karma else 1000,
                 "created_at": profile.created_at,
                 # OASIS必需字段 - 确保都有默认值
                 "age": profile.age if profile.age else 30,
                 "gender": self._normalize_gender(profile.gender),
                 "mbti": profile.mbti if profile.mbti else "ISTJ",
-                "country": profile.country if profile.country else "中国",
+                "country": profile.country if profile.country else self._default_country(),
             }
             
             # 可选字段
